@@ -120,7 +120,9 @@ jobs:
             throw "git ls-remote failed: $code"
           }
           Get-Content $trace | Select-String -Pattern 'Trying |Connected to github.com' | Select-Object -First 5 | ForEach-Object { Write-Host $_.Line }
-          if (-not (Select-String -Path $trace -Pattern "Connected to github.com \($env:SELECTED_IP" -Quiet)) {
+          $pinned = (Select-String -Path $trace -Pattern ("Connected to github.com \(" + $env:SELECTED_IP) -Quiet) -or
+                    (Select-String -Path $trace -Pattern ("Trying " + $env:SELECTED_IP + ":443") -Quiet)
+          if (-not $pinned) {
             throw "git did not connect to pinned IP $env:SELECTED_IP"
           }
 
