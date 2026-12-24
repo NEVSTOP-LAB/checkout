@@ -20,22 +20,31 @@ function Set-SelectedIp([string]$Ip) {
     Add-Content -Path $env:GITHUB_ENV -Value "PROBE_EXCLUDED_IPS=$newExcluded" -Encoding ASCII
   }
   if (-not $env:GITHUB_ENV) { return }
-  $count = 0
-  if ($env:GIT_CONFIG_COUNT -match '^\d+$') { $count = [int]$env:GIT_CONFIG_COUNT }
-  $idx = $count
-  if ($count -gt 0) {
-    $prev = [Environment]::GetEnvironmentVariable("GIT_CONFIG_KEY_$($count - 1)")
-    if ($prev -eq 'http.curloptResolve') { $idx = $count - 1 }
+  # Capture the caller-provided GIT_CONFIG_* count once; our entries live after it.
+  if ($env:PROBE_GIT_CONFIG_BASE -match '^\d+$') {
+    $base = [int]$env:PROBE_GIT_CONFIG_BASE
+  } else {
+    $base = 0
+    if ($env:GIT_CONFIG_COUNT -match '^\d+$') { $base = [int]$env:GIT_CONFIG_COUNT }
+    Add-Content -Path $env:GITHUB_ENV -Value "PROBE_GIT_CONFIG_BASE=$base" -Encoding ASCII
   }
   if ($Ip) {
     $lines = @(
-      "GIT_CONFIG_COUNT=$($idx + 1)"
-      "GIT_CONFIG_KEY_$idx=http.curloptResolve"
-      "GIT_CONFIG_VALUE_$idx=github.com:443:$Ip"
+      "GIT_CONFIG_COUNT=$($base + 2)"
+      "GIT_CONFIG_KEY_$base=http.curloptResolve"
+      "GIT_CONFIG_VALUE_$base=github.com:443:$Ip"
+      "GIT_CONFIG_KEY_$($base + 1)=http.sslBackend"
+      "GIT_CONFIG_VALUE_$($base + 1)=schannel"
     )
     Add-Content -Path $env:GITHUB_ENV -Value $lines -Encoding ASCII
-  } elseif ($idx -lt $count) {
-    Add-Content -Path $env:GITHUB_ENV -Value "GIT_CONFIG_COUNT=$idx" -Encoding ASCII
+  } else {
+    # Keep the schannel override even without a pinned IP (old runner gitconfig may still say openssl).
+    $lines = @(
+      "GIT_CONFIG_COUNT=$($base + 1)"
+      "GIT_CONFIG_KEY_$base=http.sslBackend"
+      "GIT_CONFIG_VALUE_$base=schannel"
+    )
+    Add-Content -Path $env:GITHUB_ENV -Value $lines -Encoding ASCII
   }
 }
 

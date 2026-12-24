@@ -41,6 +41,7 @@ Linux 探测脚本为 `probe.sh`（bash + curl）；Windows 为 `probe.ps1`（Wi
 ## 要求与限制
 
 - 自托管 runner 需要 Git ≥ 2.37（`http.curloptResolve` 的最低支持版本）、curl 与 CA 证书；Windows 需要 `curl.exe`（Windows 10/11 与 Server 2019+ 自带，或 Git for Windows 自带）。低于 2.37 的 Git 会静默忽略该配置，探测仍会输出 `selected-ip`，但 pin 不生效，请先升级 Git。
+- Windows 上探测与后续 checkout 会通过 `GIT_CONFIG_*` 显式设置 `http.sslBackend=schannel`，覆盖 Git for Windows 系统级 gitconfig 可能残留的 `openssl` 后端（新版 Git 仅支持 schannel）；即使某轮没有选出 IP，也保留该覆盖。
 - 嵌套的 `actions/checkout` 在 `action.yml` 里按提交 SHA 固定；升级时随 action 一起更新。
 - 固定的 IP 只对本次 job 内 `github.com` 的 HTTPS git 操作生效；`api.github.com`、`codeload.github.com`、LFS、submodule 及其他域名不受益。
 - 候选发现本身依赖网络：DoH、公开 hosts 列表、系统 DNS 全部失败或结果全为不可用 IP 时，候选为空，行为退回 `probe-fallback`。公开 hosts 列表属于第三方来源，但只作为候选地址，仍由 GitHub 证书校验保护。
