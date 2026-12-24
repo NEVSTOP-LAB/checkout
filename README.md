@@ -41,6 +41,8 @@ steps:
 ## 要求与限制
 
 - 需要 Git ≥ 2.37、curl 与 CA 证书；Windows 需要 `curl.exe`（缺失时回退 Git 自带 curl）。Git 低于 2.37 时 pin 会静默失效。
+- 嵌套的 `actions/checkout` 固定为 `v4.2.2`：它使用旧式 `http.extraheader` 持久化凭据，可被下游 action 中较老的 `actions/checkout@v4.1.1` 等正常清理；新版 `v4.4.0+` 的 `includeIf` 凭据文件会被老版本残留并导致 `Duplicate header: "Authorization"`。
+- `allow-unsafe-pr-checkout` 为兼容上游输入而保留，但嵌套的 `v4.2.2` 不支持该选项，会被忽略；需要此安全选项时请直接使用更新的 `actions/checkout`。
 - 只影响 job 内 `github.com` 的 HTTPS git 操作；`api.github.com`、`codeload.github.com`、LFS、submodule 及其他域名不受益。
 - 若某时段所有候选 IP 都被阻断（如 SNI 层面的重置），选 IP 无效，应改用代理或镜像。
 - 每轮 git 验证正常约 1–2s，网络差时可能分批超时到约 30s；建议自建 runner 设置 `ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE`。

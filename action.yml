@@ -67,7 +67,7 @@ inputs:
     description: 'The base URL for the GitHub instance being cloned from.'
     default: ''
   allow-unsafe-pr-checkout:
-    description: 'Passed through to actions/checkout; see its security notes.'
+    description: 'Accepted for upstream input compatibility; nested actions/checkout v4.2.2 does not support this option and ignores it.'
     default: 'false'
   probe-extra-candidates:
     description: 'Extra github.com candidate IPs, separated by whitespace, commas or semicolons.'
@@ -121,7 +121,7 @@ runs:
     - name: Checkout (attempt 1)
       id: checkout-1
       continue-on-error: true
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       with:
         repository: ${{ inputs.repository }}
         ref: ${{ inputs.ref }}
@@ -143,7 +143,6 @@ runs:
         submodules: ${{ inputs.submodules }}
         set-safe-directory: ${{ inputs.set-safe-directory }}
         github-server-url: ${{ inputs.github-server-url }}
-        allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
 
     - name: Probe github.com candidates (Linux/macOS, attempt 2)
       id: probe-linux-2
@@ -171,7 +170,7 @@ runs:
       id: checkout-2
       if: ${{ steps.checkout-1.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 2 }}
       continue-on-error: true
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       with:
         repository: ${{ inputs.repository }}
         ref: ${{ inputs.ref }}
@@ -193,7 +192,6 @@ runs:
         submodules: ${{ inputs.submodules }}
         set-safe-directory: ${{ inputs.set-safe-directory }}
         github-server-url: ${{ inputs.github-server-url }}
-        allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
 
     - name: Probe github.com candidates (Linux/macOS, attempt 3)
       id: probe-linux-3
@@ -221,7 +219,7 @@ runs:
       id: checkout-3
       if: ${{ steps.checkout-1.outcome == 'failure' && steps.checkout-2.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 3 }}
       continue-on-error: true
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       with:
         repository: ${{ inputs.repository }}
         ref: ${{ inputs.ref }}
@@ -243,7 +241,6 @@ runs:
         submodules: ${{ inputs.submodules }}
         set-safe-directory: ${{ inputs.set-safe-directory }}
         github-server-url: ${{ inputs.github-server-url }}
-        allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
 
     - name: Probe github.com candidates (Linux/macOS, attempt 4)
       id: probe-linux-4
@@ -271,7 +268,7 @@ runs:
       id: checkout-4
       if: ${{ steps.checkout-1.outcome == 'failure' && steps.checkout-2.outcome == 'failure' && steps.checkout-3.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 4 }}
       continue-on-error: true
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       with:
         repository: ${{ inputs.repository }}
         ref: ${{ inputs.ref }}
@@ -293,7 +290,6 @@ runs:
         submodules: ${{ inputs.submodules }}
         set-safe-directory: ${{ inputs.set-safe-directory }}
         github-server-url: ${{ inputs.github-server-url }}
-        allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
 
     - name: Probe github.com candidates (Linux/macOS, attempt 5)
       id: probe-linux-5
@@ -321,7 +317,7 @@ runs:
       id: checkout-5
       if: ${{ steps.checkout-1.outcome == 'failure' && steps.checkout-2.outcome == 'failure' && steps.checkout-3.outcome == 'failure' && steps.checkout-4.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 5 }}
       continue-on-error: true
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       with:
         repository: ${{ inputs.repository }}
         ref: ${{ inputs.ref }}
@@ -343,7 +339,6 @@ runs:
         submodules: ${{ inputs.submodules }}
         set-safe-directory: ${{ inputs.set-safe-directory }}
         github-server-url: ${{ inputs.github-server-url }}
-        allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
 
     - name: Fail when all checkout attempts failed (Linux/macOS)
       if: ${{ always() && runner.os != 'Windows' && steps.checkout-1.outcome != 'success' && steps.checkout-2.outcome != 'success' && steps.checkout-3.outcome != 'success' && steps.checkout-4.outcome != 'success' && steps.checkout-5.outcome != 'success' }}
