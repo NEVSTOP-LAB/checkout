@@ -340,6 +340,48 @@ runs:
         set-safe-directory: ${{ inputs.set-safe-directory }}
         github-server-url: ${{ inputs.github-server-url }}
 
+    - name: Clean up probe environment (Linux/macOS)
+      if: ${{ always() && runner.os != 'Windows' }}
+      shell: bash
+      run: |
+        base="${PROBE_GIT_CONFIG_BASE:-}"
+        case "$base" in
+          ''|*[!0-9]*) base="" ;;
+        esac
+        if [ -n "$base" ]; then
+          {
+            echo "GIT_CONFIG_COUNT=$base"
+            echo "GIT_CONFIG_KEY_${base}="
+            echo "GIT_CONFIG_VALUE_${base}="
+            echo "GIT_CONFIG_KEY_$((base + 1))="
+            echo "GIT_CONFIG_VALUE_$((base + 1))="
+          } >> "$GITHUB_ENV"
+        fi
+        {
+          echo "PROBE_GIT_CONFIG_BASE="
+          echo "PROBE_EXCLUDED_IPS="
+        } >> "$GITHUB_ENV"
+
+    - name: Clean up probe environment (Windows)
+      if: ${{ always() && runner.os == 'Windows' }}
+      shell: powershell
+      run: |
+        $base = $env:PROBE_GIT_CONFIG_BASE
+        if ($base -match '^\d+$') {
+          $next = [int]$base + 1
+          Add-Content -Path $env:GITHUB_ENV -Encoding ASCII -Value @(
+            "GIT_CONFIG_COUNT=$base"
+            "GIT_CONFIG_KEY_$base="
+            "GIT_CONFIG_VALUE_$base="
+            "GIT_CONFIG_KEY_$next="
+            "GIT_CONFIG_VALUE_$next="
+          )
+        }
+        Add-Content -Path $env:GITHUB_ENV -Encoding ASCII -Value @(
+          'PROBE_GIT_CONFIG_BASE='
+          'PROBE_EXCLUDED_IPS='
+        )
+
     - name: Fail when all checkout attempts failed (Linux/macOS)
       if: ${{ always() && runner.os != 'Windows' && steps.checkout-1.outcome != 'success' && steps.checkout-2.outcome != 'success' && steps.checkout-3.outcome != 'success' && steps.checkout-4.outcome != 'success' && steps.checkout-5.outcome != 'success' }}
       shell: bash

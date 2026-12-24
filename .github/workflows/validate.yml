@@ -54,9 +54,11 @@ jobs:
           actual="$(git -C target rev-parse HEAD)"
           echo "selected-ip=$SELECTED_IP commit=$COMMIT actual=$actual"
           test "$actual" = "$COMMIT"
-          pin="$(git config --get http.curloptResolve)"
-          echo "git pin=$pin"
-          test "$pin" = "github.com:443:$SELECTED_IP"
+          pin="$(git config --get http.curloptResolve || true)"
+          echo "git pin after cleanup=[$pin]"
+          test -z "$pin"
+          test -z "${PROBE_GIT_CONFIG_BASE:-}"
+          test -z "${PROBE_EXCLUDED_IPS:-}"
 
   windows:
     name: Windows self-hosted
@@ -86,9 +88,13 @@ jobs:
           $actual = (& git -C target rev-parse HEAD).Trim()
           Write-Host "selected-ip=$env:SELECTED_IP commit=$($env:COMMIT) actual=$actual"
           if ($actual -ne $env:COMMIT) { throw "commit mismatch: $actual" }
-          $pin = (& git config --get http.curloptResolve).Trim()
-          Write-Host "git pin=$pin"
-          if ($pin -ne "github.com:443:$env:SELECTED_IP") { throw "pin mismatch: $pin" }
+          $ErrorActionPreference = 'Continue'
+          $pin = (& git config --get http.curloptResolve 2>$null | Out-String).Trim()
+          $ErrorActionPreference = 'Stop'
+          Write-Host "git pin after cleanup=[$pin]"
+          if ($pin) { throw "pin leaked: $pin" }
+          if ($env:PROBE_GIT_CONFIG_BASE) { throw "PROBE_GIT_CONFIG_BASE leaked" }
+          if ($env:PROBE_EXCLUDED_IPS) { throw "PROBE_EXCLUDED_IPS leaked" }
 
       - name: Require Git >= 2.37 for http.curloptResolve
         shell: powershell

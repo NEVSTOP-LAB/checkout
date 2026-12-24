@@ -36,7 +36,8 @@ steps:
 - **验证选 IP**：先 `curl -I` 初筛，再对候选分批执行真实 `git ls-remote`（固定候选 IP、8s 超时），取 git 验证最快者。
 - **固定与安全**：通过 `GIT_CONFIG_*` 注入 `http.curloptResolve=github.com:443:<IP>`；Host/SNI 与 TLS 校验保持 `github.com` 不降级，探测匿名、不携带 token。
 - **整轮重试**：`probe-retries` 默认 3，每轮 checkout 失败后重新探测并排除上一轮 IP，全部失败才报错。
-- **Windows 适配**：探测/后续 git 额外注入 `http.sslBackend=schannel`，覆盖旧系统配置残留的 `openssl`。
+- **Windows 适配**：探测与内嵌 checkout 期间额外注入 `http.sslBackend=schannel`，覆盖旧系统配置残留的 `openssl`；动作结束前恢复环境。
+- **清理**：动作结束前（含全部 checkout 失败的路径）恢复调用前的 `GIT_CONFIG_COUNT` 并清空 `PROBE_GIT_CONFIG_BASE`/`PROBE_EXCLUDED_IPS`，不把 IP pin 或 `sslBackend` 覆盖留给后续步骤；探测临时目录随脚本退出删除。仓库凭据持久化仍遵循 `actions/checkout` 的 `persist-credentials`（默认 `true`，job 末尾 post 步骤清理）；需要完全不在工作区保留凭据配置时传 `persist-credentials: false`。
 
 ## 要求与限制
 
