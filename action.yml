@@ -1,5 +1,5 @@
 name: 'Checkout with GitHub IP probe'
-description: 'Probe reachable github.com frontend IPs, pin the fastest one for git, then run actions/checkout. Works on Linux and Windows self-hosted runners.'
+description: 'Discover reachable github.com IPs via DoH/hosts at runtime, pin the fastest one for git, then run actions/checkout with retries. Works on Linux and Windows self-hosted runners.'
 author: 'NEVSTOP-LAB'
 branding:
   icon: 'download'
@@ -10,7 +10,7 @@ inputs:
     description: 'Repository name with owner. For example, actions/checkout'
     default: ${{ github.repository }}
   ref:
-    description: 'The branch, tag or SHA to checkout. When checking out the repository that triggered a workflow, defaults to the event ref.'
+    description: 'The branch, tag or SHA to checkout. Defaults to the event ref.'
     default: ''
   token:
     description: 'Personal access token (PAT) used to fetch the repository.'
@@ -76,26 +76,29 @@ inputs:
     description: 'Per-candidate probe timeout in seconds.'
     default: '5'
   probe-fallback:
-    description: 'Behavior when no candidate passes the probe: unpinned (skip pinning, keep original DNS behavior) or fail.'
+    description: 'Behavior when no candidate passes the probe: unpinned (skip pinning) or fail.'
     default: 'unpinned'
+  probe-retries:
+    description: 'Max attempts of the probe -> checkout cycle including the first (default 3, unrolled up to 5).'
+    default: '3'
 
 outputs:
   ref:
     description: 'The branch, tag or SHA that was checked out.'
-    value: ${{ steps.checkout.outputs.ref }}
+    value: ${{ steps.checkout-1.outputs.ref || steps.checkout-2.outputs.ref || steps.checkout-3.outputs.ref || steps.checkout-4.outputs.ref || steps.checkout-5.outputs.ref || '' }}
   commit:
     description: 'The commit SHA that was checked out.'
-    value: ${{ steps.checkout.outputs.commit }}
+    value: ${{ steps.checkout-1.outputs.commit || steps.checkout-2.outputs.commit || steps.checkout-3.outputs.commit || steps.checkout-4.outputs.commit || steps.checkout-5.outputs.commit || '' }}
   selected-ip:
-    description: 'The github.com IP selected by the probe; empty when falling back to system DNS.'
-    value: ${{ steps.probe-linux.outputs.selected-ip || steps.probe-windows.outputs.selected-ip }}
+    description: 'The github.com IP selected in the successful attempt; empty when unpinned.'
+    value: ${{ (steps.checkout-1.outcome == 'success' && (steps.probe-linux-1.outputs.selected-ip || steps.probe-win-1.outputs.selected-ip)) || (steps.checkout-2.outcome == 'success' && (steps.probe-linux-2.outputs.selected-ip || steps.probe-win-2.outputs.selected-ip)) || (steps.checkout-3.outcome == 'success' && (steps.probe-linux-3.outputs.selected-ip || steps.probe-win-3.outputs.selected-ip)) || (steps.checkout-4.outcome == 'success' && (steps.probe-linux-4.outputs.selected-ip || steps.probe-win-4.outputs.selected-ip)) || (steps.checkout-5.outcome == 'success' && (steps.probe-linux-5.outputs.selected-ip || steps.probe-win-5.outputs.selected-ip)) || '' }}
 
 runs:
   using: composite
   steps:
-    - name: Probe github.com candidates (Linux/macOS)
-      id: probe-linux
-      if: runner.os != 'Windows'
+    - name: Probe github.com candidates (Linux/macOS, attempt 1)
+      id: probe-linux-1
+      if: ${{ runner.os != 'Windows' }}
       shell: bash
       env:
         EXTRA_CANDIDATES: ${{ inputs.probe-extra-candidates }}
@@ -103,9 +106,9 @@ runs:
         PROBE_FALLBACK: ${{ inputs.probe-fallback }}
       run: bash "${{ github.action_path }}/probe.sh"
 
-    - name: Probe github.com candidates (Windows)
-      id: probe-windows
-      if: runner.os == 'Windows'
+    - name: Probe github.com candidates (Windows, attempt 1)
+      id: probe-win-1
+      if: ${{ runner.os == 'Windows' }}
       shell: powershell
       env:
         EXTRA_CANDIDATES: ${{ inputs.probe-extra-candidates }}
@@ -115,8 +118,9 @@ runs:
         powershell -NoProfile -ExecutionPolicy Bypass -File "${{ github.action_path }}\probe.ps1"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    - name: Checkout
-      id: checkout
+    - name: Checkout (attempt 1)
+      id: checkout-1
+      continue-on-error: true
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: ${{ inputs.repository }}
@@ -140,3 +144,217 @@ runs:
         set-safe-directory: ${{ inputs.set-safe-directory }}
         github-server-url: ${{ inputs.github-server-url }}
         allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
+
+    - name: Probe github.com candidates (Linux/macOS, attempt 2)
+      id: probe-linux-2
+      if: ${{ runner.os != 'Windows' && steps.checkout-1.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 2 }}
+      shell: bash
+      env:
+        EXTRA_CANDIDATES: ${{ inputs.probe-extra-candidates }}
+        PROBE_TIMEOUT: ${{ inputs.probe-timeout }}
+        PROBE_FALLBACK: ${{ inputs.probe-fallback }}
+      run: bash "${{ github.action_path }}/probe.sh"
+
+    - name: Probe github.com candidates (Windows, attempt 2)
+      id: probe-win-2
+      if: ${{ runner.os == 'Windows' && steps.checkout-1.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 2 }}
+      shell: powershell
+      env:
+        EXTRA_CANDIDATES: ${{ inputs.probe-extra-candidates }}
+        PROBE_TIMEOUT: ${{ inputs.probe-timeout }}
+        PROBE_FALLBACK: ${{ inputs.probe-fallback }}
+      run: |
+        powershell -NoProfile -ExecutionPolicy Bypass -File "${{ github.action_path }}\probe.ps1"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Checkout (attempt 2)
+      id: checkout-2
+      if: ${{ steps.checkout-1.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 2 }}
+      continue-on-error: true
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ inputs.repository }}
+        ref: ${{ inputs.ref }}
+        token: ${{ inputs.token }}
+        ssh-key: ${{ inputs.ssh-key }}
+        ssh-known-hosts: ${{ inputs.ssh-known-hosts }}
+        ssh-strict: ${{ inputs.ssh-strict }}
+        ssh-user: ${{ inputs.ssh-user }}
+        persist-credentials: ${{ inputs.persist-credentials }}
+        path: ${{ inputs.path }}
+        clean: ${{ inputs.clean }}
+        filter: ${{ inputs.filter }}
+        sparse-checkout: ${{ inputs.sparse-checkout }}
+        sparse-checkout-cone-mode: ${{ inputs.sparse-checkout-cone-mode }}
+        fetch-depth: ${{ inputs.fetch-depth }}
+        fetch-tags: ${{ inputs.fetch-tags }}
+        show-progress: ${{ inputs.show-progress }}
+        lfs: ${{ inputs.lfs }}
+        submodules: ${{ inputs.submodules }}
+        set-safe-directory: ${{ inputs.set-safe-directory }}
+        github-server-url: ${{ inputs.github-server-url }}
+        allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
+
+    - name: Probe github.com candidates (Linux/macOS, attempt 3)
+      id: probe-linux-3
+      if: ${{ runner.os != 'Windows' && steps.checkout-1.outcome == 'failure' && steps.checkout-2.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 3 }}
+      shell: bash
+      env:
+        EXTRA_CANDIDATES: ${{ inputs.probe-extra-candidates }}
+        PROBE_TIMEOUT: ${{ inputs.probe-timeout }}
+        PROBE_FALLBACK: ${{ inputs.probe-fallback }}
+      run: bash "${{ github.action_path }}/probe.sh"
+
+    - name: Probe github.com candidates (Windows, attempt 3)
+      id: probe-win-3
+      if: ${{ runner.os == 'Windows' && steps.checkout-1.outcome == 'failure' && steps.checkout-2.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 3 }}
+      shell: powershell
+      env:
+        EXTRA_CANDIDATES: ${{ inputs.probe-extra-candidates }}
+        PROBE_TIMEOUT: ${{ inputs.probe-timeout }}
+        PROBE_FALLBACK: ${{ inputs.probe-fallback }}
+      run: |
+        powershell -NoProfile -ExecutionPolicy Bypass -File "${{ github.action_path }}\probe.ps1"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Checkout (attempt 3)
+      id: checkout-3
+      if: ${{ steps.checkout-1.outcome == 'failure' && steps.checkout-2.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 3 }}
+      continue-on-error: true
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ inputs.repository }}
+        ref: ${{ inputs.ref }}
+        token: ${{ inputs.token }}
+        ssh-key: ${{ inputs.ssh-key }}
+        ssh-known-hosts: ${{ inputs.ssh-known-hosts }}
+        ssh-strict: ${{ inputs.ssh-strict }}
+        ssh-user: ${{ inputs.ssh-user }}
+        persist-credentials: ${{ inputs.persist-credentials }}
+        path: ${{ inputs.path }}
+        clean: ${{ inputs.clean }}
+        filter: ${{ inputs.filter }}
+        sparse-checkout: ${{ inputs.sparse-checkout }}
+        sparse-checkout-cone-mode: ${{ inputs.sparse-checkout-cone-mode }}
+        fetch-depth: ${{ inputs.fetch-depth }}
+        fetch-tags: ${{ inputs.fetch-tags }}
+        show-progress: ${{ inputs.show-progress }}
+        lfs: ${{ inputs.lfs }}
+        submodules: ${{ inputs.submodules }}
+        set-safe-directory: ${{ inputs.set-safe-directory }}
+        github-server-url: ${{ inputs.github-server-url }}
+        allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
+
+    - name: Probe github.com candidates (Linux/macOS, attempt 4)
+      id: probe-linux-4
+      if: ${{ runner.os != 'Windows' && steps.checkout-1.outcome == 'failure' && steps.checkout-2.outcome == 'failure' && steps.checkout-3.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 4 }}
+      shell: bash
+      env:
+        EXTRA_CANDIDATES: ${{ inputs.probe-extra-candidates }}
+        PROBE_TIMEOUT: ${{ inputs.probe-timeout }}
+        PROBE_FALLBACK: ${{ inputs.probe-fallback }}
+      run: bash "${{ github.action_path }}/probe.sh"
+
+    - name: Probe github.com candidates (Windows, attempt 4)
+      id: probe-win-4
+      if: ${{ runner.os == 'Windows' && steps.checkout-1.outcome == 'failure' && steps.checkout-2.outcome == 'failure' && steps.checkout-3.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 4 }}
+      shell: powershell
+      env:
+        EXTRA_CANDIDATES: ${{ inputs.probe-extra-candidates }}
+        PROBE_TIMEOUT: ${{ inputs.probe-timeout }}
+        PROBE_FALLBACK: ${{ inputs.probe-fallback }}
+      run: |
+        powershell -NoProfile -ExecutionPolicy Bypass -File "${{ github.action_path }}\probe.ps1"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Checkout (attempt 4)
+      id: checkout-4
+      if: ${{ steps.checkout-1.outcome == 'failure' && steps.checkout-2.outcome == 'failure' && steps.checkout-3.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 4 }}
+      continue-on-error: true
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ inputs.repository }}
+        ref: ${{ inputs.ref }}
+        token: ${{ inputs.token }}
+        ssh-key: ${{ inputs.ssh-key }}
+        ssh-known-hosts: ${{ inputs.ssh-known-hosts }}
+        ssh-strict: ${{ inputs.ssh-strict }}
+        ssh-user: ${{ inputs.ssh-user }}
+        persist-credentials: ${{ inputs.persist-credentials }}
+        path: ${{ inputs.path }}
+        clean: ${{ inputs.clean }}
+        filter: ${{ inputs.filter }}
+        sparse-checkout: ${{ inputs.sparse-checkout }}
+        sparse-checkout-cone-mode: ${{ inputs.sparse-checkout-cone-mode }}
+        fetch-depth: ${{ inputs.fetch-depth }}
+        fetch-tags: ${{ inputs.fetch-tags }}
+        show-progress: ${{ inputs.show-progress }}
+        lfs: ${{ inputs.lfs }}
+        submodules: ${{ inputs.submodules }}
+        set-safe-directory: ${{ inputs.set-safe-directory }}
+        github-server-url: ${{ inputs.github-server-url }}
+        allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
+
+    - name: Probe github.com candidates (Linux/macOS, attempt 5)
+      id: probe-linux-5
+      if: ${{ runner.os != 'Windows' && steps.checkout-1.outcome == 'failure' && steps.checkout-2.outcome == 'failure' && steps.checkout-3.outcome == 'failure' && steps.checkout-4.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 5 }}
+      shell: bash
+      env:
+        EXTRA_CANDIDATES: ${{ inputs.probe-extra-candidates }}
+        PROBE_TIMEOUT: ${{ inputs.probe-timeout }}
+        PROBE_FALLBACK: ${{ inputs.probe-fallback }}
+      run: bash "${{ github.action_path }}/probe.sh"
+
+    - name: Probe github.com candidates (Windows, attempt 5)
+      id: probe-win-5
+      if: ${{ runner.os == 'Windows' && steps.checkout-1.outcome == 'failure' && steps.checkout-2.outcome == 'failure' && steps.checkout-3.outcome == 'failure' && steps.checkout-4.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 5 }}
+      shell: powershell
+      env:
+        EXTRA_CANDIDATES: ${{ inputs.probe-extra-candidates }}
+        PROBE_TIMEOUT: ${{ inputs.probe-timeout }}
+        PROBE_FALLBACK: ${{ inputs.probe-fallback }}
+      run: |
+        powershell -NoProfile -ExecutionPolicy Bypass -File "${{ github.action_path }}\probe.ps1"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Checkout (attempt 5)
+      id: checkout-5
+      if: ${{ steps.checkout-1.outcome == 'failure' && steps.checkout-2.outcome == 'failure' && steps.checkout-3.outcome == 'failure' && steps.checkout-4.outcome == 'failure' && fromJSON(inputs.probe-retries) >= 5 }}
+      continue-on-error: true
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ inputs.repository }}
+        ref: ${{ inputs.ref }}
+        token: ${{ inputs.token }}
+        ssh-key: ${{ inputs.ssh-key }}
+        ssh-known-hosts: ${{ inputs.ssh-known-hosts }}
+        ssh-strict: ${{ inputs.ssh-strict }}
+        ssh-user: ${{ inputs.ssh-user }}
+        persist-credentials: ${{ inputs.persist-credentials }}
+        path: ${{ inputs.path }}
+        clean: ${{ inputs.clean }}
+        filter: ${{ inputs.filter }}
+        sparse-checkout: ${{ inputs.sparse-checkout }}
+        sparse-checkout-cone-mode: ${{ inputs.sparse-checkout-cone-mode }}
+        fetch-depth: ${{ inputs.fetch-depth }}
+        fetch-tags: ${{ inputs.fetch-tags }}
+        show-progress: ${{ inputs.show-progress }}
+        lfs: ${{ inputs.lfs }}
+        submodules: ${{ inputs.submodules }}
+        set-safe-directory: ${{ inputs.set-safe-directory }}
+        github-server-url: ${{ inputs.github-server-url }}
+        allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
+
+    - name: Fail when all checkout attempts failed (Linux/macOS)
+      if: ${{ always() && runner.os != 'Windows' && steps.checkout-1.outcome != 'success' && steps.checkout-2.outcome != 'success' && steps.checkout-3.outcome != 'success' && steps.checkout-4.outcome != 'success' && steps.checkout-5.outcome != 'success' }}
+      shell: bash
+      run: |
+        echo "::error::Checkout failed after up to ${{ inputs.probe-retries }} attempt(s)."
+        exit 1
+
+    - name: Fail when all checkout attempts failed (Windows)
+      if: ${{ always() && runner.os == 'Windows' && steps.checkout-1.outcome != 'success' && steps.checkout-2.outcome != 'success' && steps.checkout-3.outcome != 'success' && steps.checkout-4.outcome != 'success' && steps.checkout-5.outcome != 'success' }}
+      shell: powershell
+      run: |
+        Write-Host "::error::Checkout failed after up to ${{ inputs.probe-retries }} attempt(s)."
+        exit 1

@@ -2,5 +2,4 @@
 *.sh text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
-candidates.txt text eol=lf
 *.ps1 text eol=crlf

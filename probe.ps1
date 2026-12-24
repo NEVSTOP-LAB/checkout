@@ -1,9 +1,8 @@
-# 探测 github.com 候选 IP，选出 HTTPS 校验通过且耗时最短的一个，
+# 通过 DoH / 公开 hosts 列表自动发现 github.com 候选 IP，选出 HTTPS 校验通过且最快的一个，
 # 通过 GITHUB_ENV 注入 GIT_CONFIG_*，让后续 actions/checkout 的 git 使用该 IP。
 # 兼容 Windows PowerShell 5.1（无 pwsh、无 bash 的 self-hosted Windows runner）。
 $ErrorActionPreference = 'Stop'
 
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $timeout = 5
 if ($env:PROBE_TIMEOUT -match '^\d+$') {
   $t = [int]$env:PROBE_TIMEOUT
@@ -16,14 +15,27 @@ function Set-SelectedIp([string]$Ip) {
     Add-Content -Path $env:GITHUB_OUTPUT -Value "selected-ip=$Ip" -Encoding ASCII
   }
   if ($Ip -and $env:GITHUB_ENV) {
-    $count = 0
-    if ($env:GIT_CONFIG_COUNT -match '^\d+$') { $count = [int]$env:GIT_CONFIG_COUNT }
+    $excluded = if ($env:PROBE_EXCLUDED_IPS) { $env:PROBE_EXCLUDED_IPS } else { '' }
+    $newExcluded = if ($excluded) { "$excluded $Ip" } else { $Ip }
+    Add-Content -Path $env:GITHUB_ENV -Value "PROBE_EXCLUDED_IPS=$newExcluded" -Encoding ASCII
+  }
+  if (-not $env:GITHUB_ENV) { return }
+  $count = 0
+  if ($env:GIT_CONFIG_COUNT -match '^\d+$') { $count = [int]$env:GIT_CONFIG_COUNT }
+  $idx = $count
+  if ($count -gt 0) {
+    $prev = [Environment]::GetEnvironmentVariable("GIT_CONFIG_KEY_$($count - 1)")
+    if ($prev -eq 'http.curloptResolve') { $idx = $count - 1 }
+  }
+  if ($Ip) {
     $lines = @(
-      "GIT_CONFIG_COUNT=$($count + 1)"
-      "GIT_CONFIG_KEY_$count=http.curloptResolve"
-      "GIT_CONFIG_VALUE_$count=github.com:443:$Ip"
+      "GIT_CONFIG_COUNT=$($idx + 1)"
+      "GIT_CONFIG_KEY_$idx=http.curloptResolve"
+      "GIT_CONFIG_VALUE_$idx=github.com:443:$Ip"
     )
     Add-Content -Path $env:GITHUB_ENV -Value $lines -Encoding ASCII
+  } elseif ($idx -lt $count) {
+    Add-Content -Path $env:GITHUB_ENV -Value "GIT_CONFIG_COUNT=$idx" -Encoding ASCII
   }
 }
 
@@ -54,6 +66,13 @@ if (-not $curl) {
   exit 0
 }
 
+$excludedSet = @{}
+if ($env:PROBE_EXCLUDED_IPS) {
+  foreach ($token in ($env:PROBE_EXCLUDED_IPS -split '[,\s;]+')) {
+    if ($token) { $excludedSet[$token] = $true }
+  }
+}
+
 $seen = @{}
 $list = New-Object System.Collections.ArrayList
 function Test-PublicIPv4([string]$Ip) {
@@ -72,19 +91,50 @@ function Test-PublicIPv4([string]$Ip) {
 }
 function Add-Candidate([string]$Ip) {
   $trimmed = $Ip.Trim()
-  if ((Test-PublicIPv4 $trimmed) -and -not $seen.ContainsKey($trimmed)) {
+  if ((Test-PublicIPv4 $trimmed) -and -not $excludedSet.ContainsKey($trimmed) -and -not $seen.ContainsKey($trimmed)) {
     $seen[$trimmed] = $true
     [void]$list.Add($trimmed)
   }
 }
 
-$seedFile = Join-Path $scriptDir 'candidates.txt'
-if (Test-Path $seedFile) {
-  Get-Content -Path $seedFile | ForEach-Object {
-    $line = ($_ -replace '#.*$', '').Trim()
-    if ($line) { foreach ($token in ($line -split '\s+')) { Add-Candidate $token } }
+function Invoke-Discovery([string]$OutFile, [string[]]$CurlArgs) {
+  try {
+    & $curl -sS --connect-timeout 3 -m 4 --ssl-no-revoke @CurlArgs -o $OutFile 2>$null | Out-Null
+  } catch { }
+}
+
+$baseTemp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+$work = Join-Path $baseTemp ('checkout-ip-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+# 候选自动发现：DoH JSON（固定公共解析器 IP 引导）+ 公开 hosts 列表；失败忽略
+$aliFile = Join-Path $work 'ali.json'
+$dpFile = Join-Path $work 'dnspod.json'
+$cfFile = Join-Path $work 'cf.json'
+$hostsFile = Join-Path $work 'hosts.txt'
+Invoke-Discovery $aliFile @('--resolve', 'dns.alidns.com:443:223.5.5.5', '-H', 'accept: application/dns-json', 'https://dns.alidns.com/resolve?name=github.com&type=A')
+Invoke-Discovery $dpFile @('--resolve', 'doh.pub:443:1.12.12.12', '-H', 'accept: application/dns-json', 'https://doh.pub/dns-query?name=github.com&type=A')
+Invoke-Discovery $cfFile @('--resolve', 'cloudflare-dns.com:443:1.1.1.1', '-H', 'accept: application/dns-json', 'https://cloudflare-dns.com/dns-query?name=github.com&type=A')
+Invoke-Discovery $hostsFile @('https://raw.hellogithub.com/hosts')
+
+foreach ($jsonFile in @($aliFile, $dpFile, $cfFile)) {
+  if (Test-Path $jsonFile) {
+    try {
+      $json = Get-Content -Path $jsonFile -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+      foreach ($ans in @($json.Answer)) {
+        if ($ans.type -eq 1 -and $ans.data) { Add-Candidate ([string]$ans.data) }
+      }
+    } catch { }
   }
 }
+if (Test-Path $hostsFile) {
+  Get-Content -Path $hostsFile -ErrorAction SilentlyContinue | ForEach-Object {
+    $parts = $_ -split '\s+'
+    if ($parts.Count -ge 2 -and $parts[1] -eq 'github.com') { Add-Candidate $parts[0] }
+  }
+}
+Remove-Item -Path $work -Recurse -Force -ErrorAction SilentlyContinue
+
 if ($env:EXTRA_CANDIDATES) {
   foreach ($token in ($env:EXTRA_CANDIDATES -split '[,\s;]+')) {
     if ($token) { Add-Candidate $token }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 探测 github.com 候选 IP，选出 HTTPS 校验通过且耗时最短的一个，
+# 通过 DoH / 公开 hosts 列表自动发现 github.com 候选 IP，选出 HTTPS 校验通过且最快的一个，
 # 通过 GITHUB_ENV 注入 GIT_CONFIG_*，让后续 actions/checkout 的 git 使用该 IP。
 set -euo pipefail
 
@@ -9,18 +9,43 @@ case "$timeout" in ''|*[!0-9]*) timeout=5 ;; esac
 if [ "$timeout" -lt 1 ] 2>/dev/null; then timeout=5; fi
 fallback="${PROBE_FALLBACK:-unpinned}"
 extra="${EXTRA_CANDIDATES:-}"
+excluded="${PROBE_EXCLUDED_IPS:-}"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# 候选来源：种子文件 + 额外输入 + 系统解析结果
+fetch() {
+  local out="$1"; shift
+  curl -sS --connect-timeout 3 -m 4 "$@" -o "$out" 2>/dev/null || true
+}
+
+# 候选自动发现：DoH JSON（用固定公共解析器 IP 引导）+ 公开 hosts 列表；失败忽略
+fetch "$work/ali.json" --resolve dns.alidns.com:443:223.5.5.5 -H 'accept: application/dns-json' \
+  'https://dns.alidns.com/resolve?name=github.com&type=A' &
+fetch "$work/dnspod.json" --resolve doh.pub:443:1.12.12.12 -H 'accept: application/dns-json' \
+  'https://doh.pub/dns-query?name=github.com&type=A' &
+fetch "$work/cf.json" --resolve cloudflare-dns.com:443:1.1.1.1 -H 'accept: application/dns-json' \
+  'https://cloudflare-dns.com/dns-query?name=github.com&type=A' &
+fetch "$work/hosts.txt" 'https://raw.hellogithub.com/hosts' &
+wait
+
 {
-  if [ -f "$script_dir/candidates.txt" ]; then
-    awk '!/^[[:space:]]*#/ && NF { gsub(/\r$/, "", $1); print $1 }' "$script_dir/candidates.txt" || true
+  for f in "$work/ali.json" "$work/dnspod.json" "$work/cf.json"; do
+    if [ -f "$f" ]; then
+      grep -oE '"data"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"' "$f" \
+        | grep -oE '[0-9]+(\.[0-9]+){3}' || true
+    fi
+  done
+  if [ -f "$work/hosts.txt" ]; then
+    awk '$2 == "github.com" && $1 ~ /^([0-9]{1,3}\.){3}[0-9]{1,3}$/ { print $1 }' "$work/hosts.txt" || true
   fi
   printf '%s' "$extra" | tr ',; \t\r\n' '\n' | sed '/^$/d' || true
   getent ahosts github.com 2>/dev/null | awk '{ print $1 }' || true
-} | awk '
+} | awk -v ex="$excluded" '
+BEGIN {
+  n = split(ex, a, /[ ,;\t\r\n]+/)
+  for (i = 1; i <= n; i++) if (a[i] != "") bad[a[i]] = 1
+}
 function is_public(ip,  a, i, o1, o2) {
   split(ip, a, ".")
   if (length(a) != 4) return 0
@@ -38,7 +63,7 @@ function is_public(ip,  a, i, o1, o2) {
   if (o1 == 203 && o2 == 0 && a[3] + 0 == 113) return 0
   return 1
 }
-{ gsub(/\r$/, "", $1); if (is_public($1) && !seen[$1]++) print $1 }
+{ gsub(/\r$/, "", $1); if (is_public($1) && !($1 in bad) && !seen[$1]++) print $1 }
 ' > "$work/candidates.txt" || true
 
 n=0
@@ -90,13 +115,25 @@ write_selected() {
     echo "selected-ip=$ip" >> "$GITHUB_OUTPUT"
   fi
   if [ -n "$ip" ] && [ -n "${GITHUB_ENV:-}" ]; then
-    local count="${GIT_CONFIG_COUNT:-0}"
-    case "$count" in ''|*[!0-9]*) count=0 ;; esac
+    echo "PROBE_EXCLUDED_IPS=${excluded:+$excluded }$ip" >> "$GITHUB_ENV"
+  fi
+  [ -n "${GITHUB_ENV:-}" ] || return 0
+  local count="${GIT_CONFIG_COUNT:-0}"
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
+  local idx="$count"
+  if [ "$count" -gt 0 ]; then
+    local prev_key_var="GIT_CONFIG_KEY_$((count - 1))"
+    local prev_key="${!prev_key_var:-}"
+    if [ "$prev_key" = "http.curloptResolve" ]; then idx=$((count - 1)); fi
+  fi
+  if [ -n "$ip" ]; then
     {
-      echo "GIT_CONFIG_COUNT=$((count + 1))"
-      echo "GIT_CONFIG_KEY_${count}=http.curloptResolve"
-      echo "GIT_CONFIG_VALUE_${count}=github.com:443:${ip}"
+      echo "GIT_CONFIG_COUNT=$((idx + 1))"
+      echo "GIT_CONFIG_KEY_${idx}=http.curloptResolve"
+      echo "GIT_CONFIG_VALUE_${idx}=github.com:443:${ip}"
     } >> "$GITHUB_ENV"
+  elif [ "$idx" -lt "$count" ]; then
+    echo "GIT_CONFIG_COUNT=${idx}" >> "$GITHUB_ENV"
   fi
 }
 

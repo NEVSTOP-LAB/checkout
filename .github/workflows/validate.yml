@@ -67,19 +67,6 @@ jobs:
         with:
           path: action-src
 
-      - name: Require Git >= 2.37 for http.curloptResolve
-        shell: powershell
-        run: |
-          $ver = ((& git --version).Trim() -replace '^git version ', '')
-          Write-Host "git version: $ver"
-          $parts = $ver.Split('.')
-          $major = [int]$parts[0]
-          $minor = [int]$parts[1]
-          if ($major -lt 2 -or ($major -eq 2 -and $minor -lt 37)) {
-            Write-Host "::error::Git $ver does not support http.curloptResolve; need Git >= 2.37"
-            exit 1
-          }
-
       - name: Checkout with this action
         id: wrapper
         uses: ./action-src
@@ -102,3 +89,16 @@ jobs:
           $pin = (& git config --get http.curloptResolve).Trim()
           Write-Host "git pin=$pin"
           if ($pin -ne "github.com:443:$env:SELECTED_IP") { throw "pin mismatch: $pin" }
+
+      - name: Require Git >= 2.37 for http.curloptResolve
+        shell: powershell
+        run: |
+          $ver = ((& git --version).Trim() -replace '^git version ', '')
+          Write-Host "git version: $ver"
+          $parts = $ver.Split('.')
+          $major = [int]$parts[0]
+          $minor = [int]$parts[1]
+          if ($major -lt 2 -or ($major -eq 2 -and $minor -lt 37)) {
+            Write-Host "::error::Git $ver does not support http.curloptResolve; need Git >= 2.37"
+            exit 1
+          }
