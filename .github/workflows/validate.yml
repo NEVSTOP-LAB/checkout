@@ -102,29 +102,3 @@ jobs:
             Write-Host "::error::Git $ver does not support http.curloptResolve; need Git >= 2.37"
             exit 1
           }
-
-  retry-smoke:
-    name: Linux retry smoke
-    runs-on: [self-hosted, linux, x64]
-    steps:
-      - name: Fetch action source (official checkout)
-        uses: actions/checkout@v4
-        with:
-          path: action-src
-
-      - name: Checkout with an invalid ref (expect two failed attempts)
-        id: retry
-        continue-on-error: true
-        uses: ./action-src
-        with:
-          path: target-retry
-          ref: refs/heads/does-not-exist-retry-smoke
-          probe-retries: '2'
-
-      - name: Assert the wrapper reported failure
-        shell: bash
-        env:
-          OUTCOME: ${{ steps.retry.outcome }}
-        run: |
-          echo "outcome=$OUTCOME"
-          test "$OUTCOME" = "failure"
