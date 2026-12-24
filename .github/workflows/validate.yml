@@ -1,0 +1,71 @@
+name: validate
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux self-hosted
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - name: Fetch action source (official checkout)
+        uses: actions/checkout@v4
+        with:
+          path: action-src
+
+      - name: Checkout with this action
+        id: wrapper
+        uses: ./action-src
+        with:
+          path: target
+          fetch-depth: 1
+
+      - name: Verify checkout and selected IP
+        shell: bash
+        env:
+          SELECTED_IP: ${{ steps.wrapper.outputs.selected-ip }}
+          COMMIT: ${{ steps.wrapper.outputs.commit }}
+        run: |
+          set -e
+          test -f target/action.yml
+          test -n "$SELECTED_IP" || { echo "::error::no IP selected by probe"; exit 1; }
+          test -n "$COMMIT" || { echo "::error::missing commit output"; exit 1; }
+          actual="$(git -C target rev-parse HEAD)"
+          echo "selected-ip=$SELECTED_IP commit=$COMMIT actual=$actual"
+          test "$actual" = "$COMMIT"
+
+  windows:
+    name: Windows self-hosted
+    runs-on: [self-hosted, Windows, X64]
+    steps:
+      - name: Fetch action source (official checkout)
+        uses: actions/checkout@v4
+        with:
+          path: action-src
+
+      - name: Checkout with this action
+        id: wrapper
+        uses: ./action-src
+        with:
+          path: target
+          fetch-depth: 1
+
+      - name: Verify checkout and selected IP
+        shell: powershell
+        env:
+          SELECTED_IP: ${{ steps.wrapper.outputs.selected-ip }}
+          COMMIT: ${{ steps.wrapper.outputs.commit }}
+        run: |
+          if (-not (Test-Path 'target\action.yml')) { throw 'target checkout missing' }
+          if (-not $env:SELECTED_IP) { throw 'no IP selected by probe' }
+          if (-not $env:COMMIT) { throw 'missing commit output' }
+          $actual = (& git -C target rev-parse HEAD).Trim()
+          Write-Host "selected-ip=$env:SELECTED_IP commit=$($env:COMMIT) actual=$actual"
+          if ($actual -ne $env:COMMIT) { throw "commit mismatch: $actual" }
