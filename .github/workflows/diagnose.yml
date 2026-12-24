@@ -13,7 +13,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 30
     env:
-      ROUNDS: '8'
+      ROUNDS: '10'
       INTERVAL: '10'
       PROBE_TIMEOUT: '4'
       GIT_TIMEOUT: '8'
@@ -22,6 +22,7 @@ jobs:
       - name: Per-IP curl probe versus real git ls-remote
         shell: bash
         run: |
+          set +e
           set -uo pipefail
           REPO_URL="https://github.com/NEVSTOP-LAB/checkout.git"
           ECSs=(
