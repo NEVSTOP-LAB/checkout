@@ -1,0 +1,104 @@
+name: validate
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux self-hosted
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - name: Fetch action source (official checkout)
+        uses: actions/checkout@v4
+        with:
+          path: action-src
+
+      - name: Require Git >= 2.37 for http.curloptResolve
+        shell: bash
+        run: |
+          set -e
+          ver="$(git --version | awk '{print $3}')"
+          echo "git version: $ver"
+          major="${ver%%.*}"
+          rest="${ver#*.}"
+          minor="${rest%%.*}"
+          if [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 37 ]; }; then
+            echo "::error::Git $ver does not support http.curloptResolve; need Git >= 2.37"
+            exit 1
+          fi
+
+      - name: Checkout with this action
+        id: wrapper
+        uses: ./action-src
+        with:
+          path: target
+          fetch-depth: 1
+
+      - name: Verify checkout and selected IP
+        shell: bash
+        env:
+          SELECTED_IP: ${{ steps.wrapper.outputs.selected-ip }}
+          COMMIT: ${{ steps.wrapper.outputs.commit }}
+        run: |
+          set -e
+          test -f target/action.yml
+          test -n "$SELECTED_IP" || { echo "::error::no IP selected by probe"; exit 1; }
+          test -n "$COMMIT" || { echo "::error::missing commit output"; exit 1; }
+          actual="$(git -C target rev-parse HEAD)"
+          echo "selected-ip=$SELECTED_IP commit=$COMMIT actual=$actual"
+          test "$actual" = "$COMMIT"
+          pin="$(git config --get http.curloptResolve)"
+          echo "git pin=$pin"
+          test "$pin" = "github.com:443:$SELECTED_IP"
+
+  windows:
+    name: Windows self-hosted
+    runs-on: [self-hosted, Windows, X64]
+    steps:
+      - name: Fetch action source (official checkout)
+        uses: actions/checkout@v4
+        with:
+          path: action-src
+
+      - name: Checkout with this action
+        id: wrapper
+        uses: ./action-src
+        with:
+          path: target
+          fetch-depth: 1
+
+      - name: Verify checkout and selected IP
+        shell: powershell
+        env:
+          SELECTED_IP: ${{ steps.wrapper.outputs.selected-ip }}
+          COMMIT: ${{ steps.wrapper.outputs.commit }}
+        run: |
+          if (-not (Test-Path 'target\action.yml')) { throw 'target checkout missing' }
+          if (-not $env:SELECTED_IP) { throw 'no IP selected by probe' }
+          if (-not $env:COMMIT) { throw 'missing commit output' }
+          $actual = (& git -C target rev-parse HEAD).Trim()
+          Write-Host "selected-ip=$env:SELECTED_IP commit=$($env:COMMIT) actual=$actual"
+          if ($actual -ne $env:COMMIT) { throw "commit mismatch: $actual" }
+          $pin = (& git config --get http.curloptResolve).Trim()
+          Write-Host "git pin=$pin"
+          if ($pin -ne "github.com:443:$env:SELECTED_IP") { throw "pin mismatch: $pin" }
+
+      - name: Require Git >= 2.37 for http.curloptResolve
+        shell: powershell
+        run: |
+          $ver = ((& git --version).Trim() -replace '^git version ', '')
+          Write-Host "git version: $ver"
+          $parts = $ver.Split('.')
+          $major = [int]$parts[0]
+          $minor = [int]$parts[1]
+          if ($major -lt 2 -or ($major -eq 2 -and $minor -lt 37)) {
+            Write-Host "::error::Git $ver does not support http.curloptResolve; need Git >= 2.37"
+            exit 1
+          }
