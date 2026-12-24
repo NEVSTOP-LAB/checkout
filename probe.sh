@@ -174,22 +174,25 @@ write_selected() {
     echo "PROBE_EXCLUDED_IPS=${excluded:+$excluded }$ip" >> "$GITHUB_ENV"
   fi
   [ -n "${GITHUB_ENV:-}" ] || return 0
-  local count="${GIT_CONFIG_COUNT:-0}"
-  case "$count" in ''|*[!0-9]*) count=0 ;; esac
-  local idx="$count"
-  if [ "$count" -gt 0 ]; then
-    local prev_key_var="GIT_CONFIG_KEY_$((count - 1))"
-    local prev_key="${!prev_key_var:-}"
-    if [ "$prev_key" = "http.curloptResolve" ]; then idx=$((count - 1)); fi
+  local base="${PROBE_GIT_CONFIG_BASE:-}"
+  case "$base" in ''|*[!0-9]*) base="" ;; esac
+  if [ -z "$base" ]; then
+    base="${GIT_CONFIG_COUNT:-0}"
+    case "$base" in ''|*[!0-9]*) base=0 ;; esac
+    echo "PROBE_GIT_CONFIG_BASE=$base" >> "$GITHUB_ENV"
   fi
   if [ -n "$ip" ]; then
     {
-      echo "GIT_CONFIG_COUNT=$((idx + 1))"
-      echo "GIT_CONFIG_KEY_${idx}=http.curloptResolve"
-      echo "GIT_CONFIG_VALUE_${idx}=github.com:443:${ip}"
+      echo "GIT_CONFIG_COUNT=$((base + 1))"
+      echo "GIT_CONFIG_KEY_${base}=http.curloptResolve"
+      echo "GIT_CONFIG_VALUE_${base}=github.com:443:${ip}"
     } >> "$GITHUB_ENV"
-  elif [ "$idx" -lt "$count" ]; then
-    echo "GIT_CONFIG_COUNT=${idx}" >> "$GITHUB_ENV"
+  else
+    {
+      echo "GIT_CONFIG_COUNT=${base}"
+      echo "GIT_CONFIG_KEY_${base}="
+      echo "GIT_CONFIG_VALUE_${base}="
+    } >> "$GITHUB_ENV"
   fi
 }
 
