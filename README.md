@@ -27,17 +27,20 @@ steps:
 | `probe-timeout` | `5` | 单个候选 IP 的 `curl` 探测超时秒数 |
 | `probe-fallback` | `unpinned` | 单轮无可用候选时：`unpinned` 退回系统 DNS；`fail` 直接失败 |
 | `probe-retries` | `3` | “探测 → checkout”最大尝试次数（含首次），展开上限 5 次 |
+| `probe-rounds` | `2` | 单次尝试内最多探测轮数（范围 1–3）；所有候选失败后等待再重新发现与验证 |
+| `probe-retry-delay` | `2` | 探测轮之间及外层重试前的退避基数秒数；外层退避线性递增，上限 10s |
 
 输出保留原版 `ref`、`commit`，新增 `selected-ip`（成功轮次选中的 IP，未固定时为空）。
 
 ## 原理
 
 - **候选发现**：运行时通过 AliDNS 多地区 ECS DoH、DNSPod/Cloudflare DoH、公开 hosts 列表与系统解析获取候选，过滤非公网 IPv4，不依赖静态 IP 列表。
-- **验证选 IP**：先 `curl -I` 初筛，再对候选分批执行真实 `git ls-remote`（固定候选 IP、8s 超时），取 git 验证最快者。
+- **验证选 IP**：对候选做两次 `curl -I`（两次都必须成功，按两次耗时的较大值排序，过滤瞬时抖动 IP），再分批执行真实 `git ls-remote`（固定候选 IP、8s 超时），取 git 验证最快者。
 - **固定与安全**：通过 `GIT_CONFIG_*` 注入 `http.curloptResolve=github.com:443:<IP>`；Host/SNI 与 TLS 校验保持 `github.com` 不降级，探测匿名、不携带 token。
-- **整轮重试**：`probe-retries` 默认 3，每轮 checkout 失败后重新探测并排除上一轮 IP，全部失败才报错。
+- **整轮重试与退避**：每次尝试内 `probe-rounds`（默认 2）轮发现→验证全部失败时，等待 `probe-retry-delay` 后重试；外层 `probe-retries`（默认 3）在 checkout 失败后按 `probe-retry-delay × (attempt-1)`（上限 10s）退避再重试，并排除上一轮 IP，全部失败才报错。
 - **Windows 适配**：探测与内嵌 checkout 期间额外注入 `http.sslBackend=schannel`，覆盖旧系统配置残留的 `openssl`；动作结束前恢复环境。
-- **清理**：动作结束前（含全部 checkout 失败的路径）恢复调用前的 `GIT_CONFIG_COUNT` 并清空 `PROBE_GIT_CONFIG_BASE`/`PROBE_EXCLUDED_IPS`，不把 IP pin 或 `sslBackend` 覆盖留给后续步骤；探测临时目录随脚本退出删除。仓库凭据持久化仍遵循 `actions/checkout` 的 `persist-credentials`（默认 `true`，job 末尾 post 步骤清理）；需要完全不在工作区保留凭据配置时传 `persist-credentials: false`。
+- **清理**：动作结束前（含全部 checkout 失败的路径）恢复调用前的 `GIT_CONFIG_COUNT` 并清空 `PROBE_GIT_CONFIG_BASE`/`PROBE_EXCLUDED_IPS`/`PROBE_ATTEMPT_COUNT`，不把 IP pin 或 `sslBackend` 覆盖留给后续步骤；探测临时目录随脚本退出删除。仓库凭据持久化仍遵循 `actions/checkout` 的 `persist-credentials`（默认 `true`，job 末尾 post 步骤清理）；需要完全不在工作区保留凭据配置时传 `persist-credentials: false`。
+- **日志表达**：探测阶段内部重试轮只记录普通日志；嵌套 checkout 通过 `NODE_OPTIONS=--require=quiet-errors.cjs` 把失败尝试的 `::error::` 注解降级为 `[previous attempt error]` 普通日志行，不改变退出码或输出。重试成功时只发一条黄色 warning 说明经重试成功；全部尝试失败时由最终步骤发出唯一的红色错误注解。
 
 ## 要求与限制
 
@@ -51,7 +54,7 @@ steps:
 
 ## 验证
 
-`.github/workflows/validate.yml` 在 `[self-hosted, linux, x64]` 与 `[self-hosted, Windows, X64]` 上运行，校验检出结果、`selected-ip`、`commit`、`git config --get http.curloptResolve` 以及 runner Git 版本 ≥ 2.37。
+`.github/workflows/validate.yml` 在 `[self-hosted, linux, x64]` 与 `[self-hosted, Windows, X64]` 上运行，校验检出结果、`commit`、动作结束后的清理（pin 不可见、`PROBE_*` 为空）以及 runner Git 版本 ≥ 2.37；若探测无候选但 fallback `unpinned` 检出成功，也视为通过并记录 notice。
 
 ## 参与
 

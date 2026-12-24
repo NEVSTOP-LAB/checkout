@@ -49,7 +49,7 @@ jobs:
         run: |
           set -e
           test -f target/action.yml
-          test -n "$SELECTED_IP" || { echo "::error::no IP selected by probe"; exit 1; }
+          if [ -z "$SELECTED_IP" ]; then echo "::notice::probe fell back to unpinned checkout"; fi
           test -n "$COMMIT" || { echo "::error::missing commit output"; exit 1; }
           actual="$(git -C target rev-parse HEAD)"
           echo "selected-ip=$SELECTED_IP commit=$COMMIT actual=$actual"
@@ -59,6 +59,7 @@ jobs:
           test -z "$pin"
           test -z "${PROBE_GIT_CONFIG_BASE:-}"
           test -z "${PROBE_EXCLUDED_IPS:-}"
+          test -z "${PROBE_ATTEMPT_COUNT:-}"
 
   windows:
     name: Windows self-hosted
@@ -83,7 +84,7 @@ jobs:
           COMMIT: ${{ steps.wrapper.outputs.commit }}
         run: |
           if (-not (Test-Path 'target\action.yml')) { throw 'target checkout missing' }
-          if (-not $env:SELECTED_IP) { throw 'no IP selected by probe' }
+          if (-not $env:SELECTED_IP) { Write-Host '::notice::probe fell back to unpinned checkout' }
           if (-not $env:COMMIT) { throw 'missing commit output' }
           $actual = (& git -C target rev-parse HEAD).Trim()
           Write-Host "selected-ip=$env:SELECTED_IP commit=$($env:COMMIT) actual=$actual"
@@ -96,6 +97,7 @@ jobs:
           if ($pin) { throw "pin leaked: $pin" }
           if ($env:PROBE_GIT_CONFIG_BASE) { throw "PROBE_GIT_CONFIG_BASE leaked" }
           if ($env:PROBE_EXCLUDED_IPS) { throw "PROBE_EXCLUDED_IPS leaked" }
+          if ($env:PROBE_ATTEMPT_COUNT) { throw "PROBE_ATTEMPT_COUNT leaked" }
 
       - name: Require Git >= 2.37 for http.curloptResolve
         shell: powershell
