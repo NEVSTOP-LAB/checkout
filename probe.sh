@@ -19,9 +19,20 @@ fetch() {
   curl -sS --connect-timeout 3 -m 4 "$@" -o "$out" 2>/dev/null || true
 }
 
-# 候选自动发现：DoH JSON（用固定公共解析器 IP 引导）+ 公开 hosts 列表；失败忽略
-fetch "$work/ali.json" --resolve dns.alidns.com:443:223.5.5.5 -H 'accept: application/dns-json' \
-  'https://dns.alidns.com/resolve?name=github.com&type=A' &
+# 候选自动发现：DoH JSON（用固定公共解析器 IP 引导，AliDNS 用多地区 ECS 拿不同前端 IP）+ 公开 hosts 列表；失败忽略
+ecs_list=(
+  "8.8.8.8/24" "8.8.4.4/24" "1.1.1.1/24" "9.9.9.9/24"
+  "203.104.0.1/24" "168.126.63.1/24" "202.12.27.1/24" "210.130.1.1/24"
+  "185.199.108.1/24" "80.80.80.1/24" "88.198.0.1/24" "195.154.0.1/24"
+  "200.160.2.1/24" "190.98.0.1/24" "49.44.0.1/24" "103.21.244.1/24"
+  "41.0.0.1/24" "196.25.1.1/24" "61.8.0.1/24" "202.84.0.1/24"
+)
+i=0
+for ecs in "${ecs_list[@]}"; do
+  i=$((i + 1))
+  fetch "$work/ali-$i.json" --resolve dns.alidns.com:443:223.5.5.5 -H 'accept: application/dns-json' \
+    "https://dns.alidns.com/resolve?name=github.com&type=A&edns_client_subnet=$ecs" &
+done
 fetch "$work/dnspod.json" --resolve doh.pub:443:1.12.12.12 -H 'accept: application/dns-json' \
   'https://doh.pub/dns-query?name=github.com&type=A' &
 fetch "$work/cf.json" --resolve cloudflare-dns.com:443:1.1.1.1 -H 'accept: application/dns-json' \
@@ -30,7 +41,7 @@ fetch "$work/hosts.txt" 'https://raw.hellogithub.com/hosts' &
 wait
 
 {
-  for f in "$work/ali.json" "$work/dnspod.json" "$work/cf.json"; do
+  for f in "$work"/ali-*.json "$work/dnspod.json" "$work/cf.json"; do
     if [ -f "$f" ]; then
       grep -oE '"data"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"' "$f" \
         | grep -oE '[0-9]+(\.[0-9]+){3}' || true
@@ -87,6 +98,7 @@ for pid in $pids; do wait "$pid" 2>/dev/null || true; done
 
 best_ip=""
 best_time=""
+: > "$work/responsive"
 i=1
 while [ "$i" -le "$n" ]; do
   out=""
@@ -101,13 +113,55 @@ while [ "$i" -le "$n" ]; do
   fi
   echo "probe $ip rc=$rc status=${status:-n/a} tls=${app:-n/a}s total=${total:-n/a}s"
   if [ "$ok" -eq 1 ] && [ -n "$total" ]; then
-    if [ -z "$best_time" ] || awk -v a="$total" -v b="$best_time" 'BEGIN { exit !(a < b) }'; then
-      best_ip="$ip"
-      best_time="$total"
-    fi
+    printf '%s %s\n' "$total" "$ip" >> "$work/responsive"
   fi
   i=$((i + 1))
 done
+
+# 用真实 git 协议验证候选（分批并发；curl 通不代表 git 通道稳定）
+git_verified_ip=""
+git_verified_ms=""
+mapfile -t responsive < <(sort -n "$work/responsive" | awk '{ print $2 }')
+if [ "${#responsive[@]}" -gt 0 ]; then
+  for ((s = 0; s < ${#responsive[@]}; s += 4)); do
+    e=$((s + 4))
+    [ "$e" -gt "${#responsive[@]}" ] && e=${#responsive[@]}
+    pids=()
+    for ((k = s; k < e; k++)); do
+      ip="${responsive[$k]}"
+      (
+        set +e
+        t0=$(date +%s%N)
+        GIT_TERMINAL_PROMPT=0 timeout 8 git \
+          -c "http.curloptResolve=github.com:443:$ip" \
+          -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=6 \
+          ls-remote https://github.com/NEVSTOP-LAB/checkout.git HEAD \
+          > "$work/git-$k.out" 2>&1
+        grc=$?
+        t1=$(date +%s%N)
+        echo "$grc $(( (t1 - t0) / 1000000 ))" > "$work/git-$k.meta"
+      ) &
+      pids+=("$!")
+    done
+    for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    for ((k = s; k < e; k++)); do
+      ip="${responsive[$k]}"
+      meta=""
+      [ -f "$work/git-$k.meta" ] && meta="$(tr -d '\r\n' < "$work/git-$k.meta")"
+      grc=1; gms=0
+      if [ -n "$meta" ]; then read -r grc gms <<< "$meta" || true; fi
+      echo "gitcheck ip=$ip rc=${grc:-1} ms=${gms:-0}"
+      if [ "${grc:-1}" = "0" ] && [ -n "${gms:-}" ]; then
+        if [ -z "$git_verified_ms" ] || [ "$gms" -lt "$git_verified_ms" ]; then
+          git_verified_ip="$ip"
+          git_verified_ms="$gms"
+        fi
+      fi
+    done
+    if [ -n "$git_verified_ip" ]; then break; fi
+  done
+fi
+best_ip="$git_verified_ip"
 
 write_selected() {
   local ip="$1"
@@ -139,10 +193,10 @@ write_selected() {
 
 if [ -n "$best_ip" ]; then
   write_selected "$best_ip"
-  echo "::notice::Selected github.com IP $best_ip (total=${best_time}s)"
+  echo "::notice::Selected github.com IP $best_ip (git-verified, ${git_verified_ms}ms)"
 else
   write_selected ""
-  echo "::warning::No candidate IP passed the HTTPS probe; leaving git DNS resolution unchanged."
+  echo "::warning::No candidate IP passed the HTTPS probe and git ls-remote check; leaving git DNS resolution unchanged."
   if [ "$fallback" = "fail" ]; then
     echo "::error::No reachable github.com IP found."
     exit 1

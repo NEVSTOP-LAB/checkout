@@ -26,14 +26,15 @@ steps:
 ## 原理
 
 1. 候选 IP 在运行时自动获取，不依赖仓库内硬编码列表：
-   - DoH JSON：AliDNS（`dns.alidns.com`，经 `223.5.5.5` 引导）、DNSPod（`doh.pub`，经 `1.12.12.12` 引导）、Cloudflare（`cloudflare-dns.com`，经 `1.1.1.1` 引导）；
+   - DoH JSON：AliDNS（`dns.alidns.com`，经 `223.5.5.5` 引导，并用多地区 `edns_client_subnet` 查询扩充候选）、DNSPod（`doh.pub`，经 `1.12.12.12` 引导）、Cloudflare（`cloudflare-dns.com`，经 `1.1.1.1` 引导）；
    - 公开 hosts 列表：`raw.hellogithub.com/hosts` 中 `github.com` 的条目；
    - 系统对 `github.com` 的解析结果、`probe-extra-candidates` 手动补充。
-   各来源失败会被忽略；候选统一过滤为非公网 IPv4（排除回环、私网、链路本地、保留段）。固定解析器 IP 只用于引导 DoH 查询，不用于候选。
-2. 用 `curl -I --resolve github.com:443:<IP> https://github.com/` 并发探测；保留默认证书校验，要求 curl 退出码为 0 且 HTTP 状态码为 2xx/3xx，再按 `time_total` 选最快的一个。只测 TCP/TLS 握手不够，坏 IP 也可能完成握手。
-3. 通过 `GITHUB_ENV` 注入/更新 `GIT_CONFIG_COUNT`、`GIT_CONFIG_KEY_n=http.curloptResolve`、`GIT_CONFIG_VALUE_n=github.com:443:<IP>`。重试时原位替换该配置而不是重复追加；URL、Host、SNI 仍是 `github.com`，TLS 校验不降级。
-4. 整个“探测 → checkout”循环最多执行 `probe-retries` 次（展开上限 5）：某轮 checkout 失败后，下一轮重新探测，并自动把上一轮选中的 IP 加入排除表，优先尝试其他候选；全部轮次失败时 action 以非零退出。`probe-retries: 1` 等价于不重试。
-5. 单轮全部候选都不通时的行为由 `probe-fallback` 决定：`unpinned` 会清掉本轮 pin 并按原版走系统 DNS（仍计入重试），`fail` 立即失败。
+   各来源失败会被忽略；候选统一过滤为非公网 IPv4（排除回环、私网、链路本地、保留段）。固定解析器 IP 只用于引导 DoH 查询，不用于候选。多地区 ECS 通常能一次发现约 15 个不同前端 IP。
+2. 用 `curl -I --resolve github.com:443:<IP> https://github.com/` 并发初筛；保留默认证书校验，要求 curl 退出码为 0 且 HTTP 状态码为 2xx/3xx，按 `time_total` 排序。只测 TCP/TLS 握手不够，坏 IP 也可能完成握手。
+3. 对通过 curl 初筛的候选按耗时排序，分批（每批 4 个并发）执行真实 `git ls-remote https://github.com/NEVSTOP-LAB/checkout.git HEAD`：同样用 `http.curloptResolve` 固定该候选 IP，设 8s 超时，只把 git 通道也验证成功的 IP 作为最终选择，并取其中 `git ls-remote` 最快者。curl 能通不代表 git 可用，实测中会出现 curl 返回 200 但 `git ls-remote` 超时或低速的 IP；当前批次全部失败时继续测试下一批。
+4. 通过 `GITHUB_ENV` 注入/更新 `GIT_CONFIG_COUNT`、`GIT_CONFIG_KEY_n=http.curloptResolve`、`GIT_CONFIG_VALUE_n=github.com:443:<IP>`。重试时原位替换该配置而不是重复追加；URL、Host、SNI 仍是 `github.com`，TLS 校验不降级。
+5. 整个“探测 → checkout”循环最多执行 `probe-retries` 次（展开上限 5）：某轮 checkout 失败后，下一轮重新探测，并自动把上一轮选中的 IP 加入排除表，优先尝试其他候选；全部轮次失败时 action 以非零退出。`probe-retries: 1` 等价于不重试。
+6. 单轮没有候选通过验证时的行为由 `probe-fallback` 决定：`unpinned` 会清掉本轮 pin 并按原版走系统 DNS（仍计入重试），`fail` 立即失败。
 
 Linux 探测脚本为 `probe.sh`（bash + curl）；Windows 为 `probe.ps1`（Windows PowerShell 5.1 + `curl.exe`，找不到时尝试 Git 自带 curl，用 .NET `Process` 读取退出码）。
 
@@ -46,6 +47,7 @@ Linux 探测脚本为 `probe.sh`（bash + curl）；Windows 为 `probe.ps1`（Wi
 - 如果某些时段所有候选 IP 都被阻断（如 SNI 层面的重置），选 IP 无济于事，应改用稳定代理或镜像。
 - 自建 runner 建议设置 `ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE`，让 action 归档走本地缓存。
 - 单轮失败重试的总耗时可能较长：每次 `actions/checkout` 内部本身会重试 `git fetch`，外层重试最多叠加 `probe-retries` 轮。
+- 每轮探测会额外执行 `git ls-remote` 验证（正常约 1–2s；网络差时可能分批超时到约 30s），但比直接让 checkout 失败一轮（实测约 2 分 40 秒）更快。
 
 ## 验证
 

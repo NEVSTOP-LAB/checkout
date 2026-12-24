@@ -1,6 +1,6 @@
-# 通过 DoH / 公开 hosts 列表自动发现 github.com 候选 IP，选出 HTTPS 校验通过且最快的一个，
-# 通过 GITHUB_ENV 注入 GIT_CONFIG_*，让后续 actions/checkout 的 git 使用该 IP。
-# 兼容 Windows PowerShell 5.1（无 pwsh、无 bash 的 self-hosted Windows runner）。
+# Discover github.com candidate IPs via DoH / public hosts lists, pick the fastest one
+# that passes an HTTPS probe, and inject GIT_CONFIG_* through GITHUB_ENV for actions/checkout.
+# Windows PowerShell 5.1 compatible; keep this file ASCII-only (PS 5.1 reads BOM-less files as ANSI).
 $ErrorActionPreference = 'Stop'
 
 $timeout = 5
@@ -97,43 +97,66 @@ function Add-Candidate([string]$Ip) {
   }
 }
 
-function Invoke-Discovery([string]$OutFile, [string[]]$CurlArgs) {
-  try {
-    & $curl -sS --connect-timeout 3 -m 4 --ssl-no-revoke @CurlArgs -o $OutFile 2>$null | Out-Null
-  } catch { }
+function Start-CurlCapture([string]$Arguments) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $curl
+  $psi.Arguments = $Arguments
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  $proc = New-Object System.Diagnostics.Process
+  $proc.StartInfo = $psi
+  [void]$proc.Start()
+  $outTask = $proc.StandardOutput.ReadToEndAsync()
+  $errTask = $proc.StandardError.ReadToEndAsync()
+  return [pscustomobject]@{ Process = $proc; OutTask = $outTask; ErrTask = $errTask }
 }
 
-$baseTemp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
-$work = Join-Path $baseTemp ('checkout-ip-' + [Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $work | Out-Null
+# Candidate discovery: DoH JSON (AliDNS multi-region ECS + DNSPod/Cloudflare via pinned resolver IPs)
+# plus public hosts list. Failures are ignored.
+$ecsList = @('8.8.8.8/24','8.8.4.4/24','1.1.1.1/24','9.9.9.9/24','203.104.0.1/24','168.126.63.1/24','202.12.27.1/24','210.130.1.1/24','185.199.108.1/24','80.80.80.1/24','88.198.0.1/24','195.154.0.1/24','200.160.2.1/24','190.98.0.1/24','49.44.0.1/24','103.21.244.1/24','41.0.0.1/24','196.25.1.1/24','61.8.0.1/24','202.84.0.1/24')
+$discJobs = New-Object System.Collections.ArrayList
+foreach ($ecs in $ecsList) {
+  $curlArgs = "-sS --connect-timeout 3 -m 4 --ssl-no-revoke --resolve dns.alidns.com:443:223.5.5.5 -H `"accept: application/dns-json`" `"https://dns.alidns.com/resolve?name=github.com&type=A&edns_client_subnet=$ecs`""
+  $job = Start-CurlCapture $curlArgs
+  [void]$discJobs.Add([pscustomobject]@{ Kind = 'json'; Process = $job.Process; OutTask = $job.OutTask; ErrTask = $job.ErrTask })
+}
+foreach ($spec in @(
+  @{ ResolveHost = 'doh.pub:443:1.12.12.12'; Url = 'https://doh.pub/dns-query?name=github.com&type=A' },
+  @{ ResolveHost = 'cloudflare-dns.com:443:1.1.1.1'; Url = 'https://cloudflare-dns.com/dns-query?name=github.com&type=A' }
+)) {
+  $curlArgs = "-sS --connect-timeout 3 -m 4 --ssl-no-revoke --resolve $($spec.ResolveHost) -H `"accept: application/dns-json`" `"$($spec.Url)`""
+  $job = Start-CurlCapture $curlArgs
+  [void]$discJobs.Add([pscustomobject]@{ Kind = 'json'; Process = $job.Process; OutTask = $job.OutTask; ErrTask = $job.ErrTask })
+}
+$job = Start-CurlCapture "-sS --connect-timeout 3 -m 4 --ssl-no-revoke `"https://raw.hellogithub.com/hosts`""
+[void]$discJobs.Add([pscustomobject]@{ Kind = 'hosts'; Process = $job.Process; OutTask = $job.OutTask; ErrTask = $job.ErrTask })
 
-# 候选自动发现：DoH JSON（固定公共解析器 IP 引导）+ 公开 hosts 列表；失败忽略
-$aliFile = Join-Path $work 'ali.json'
-$dpFile = Join-Path $work 'dnspod.json'
-$cfFile = Join-Path $work 'cf.json'
-$hostsFile = Join-Path $work 'hosts.txt'
-Invoke-Discovery $aliFile @('--resolve', 'dns.alidns.com:443:223.5.5.5', '-H', 'accept: application/dns-json', 'https://dns.alidns.com/resolve?name=github.com&type=A')
-Invoke-Discovery $dpFile @('--resolve', 'doh.pub:443:1.12.12.12', '-H', 'accept: application/dns-json', 'https://doh.pub/dns-query?name=github.com&type=A')
-Invoke-Discovery $cfFile @('--resolve', 'cloudflare-dns.com:443:1.1.1.1', '-H', 'accept: application/dns-json', 'https://cloudflare-dns.com/dns-query?name=github.com&type=A')
-Invoke-Discovery $hostsFile @('https://raw.hellogithub.com/hosts')
-
-foreach ($jsonFile in @($aliFile, $dpFile, $cfFile)) {
-  if (Test-Path $jsonFile) {
+foreach ($j in $discJobs) {
+  if (-not $j.Process.WaitForExit(6000)) {
+    try { $j.Process.Kill() } catch { }
+  }
+  try { $j.Process.WaitForExit() } catch { }
+}
+foreach ($j in $discJobs) {
+  $text = ''
+  try { $text = $j.OutTask.Result } catch { }
+  if (-not $text) { continue }
+  if ($j.Kind -eq 'json') {
     try {
-      $json = Get-Content -Path $jsonFile -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+      $json = $text | ConvertFrom-Json
       foreach ($ans in @($json.Answer)) {
         if ($ans.type -eq 1 -and $ans.data) { Add-Candidate ([string]$ans.data) }
       }
     } catch { }
+  } else {
+    foreach ($line in ($text -split "`n")) {
+      $parts = $line.Trim() -split '\s+'
+      if ($parts.Count -ge 2 -and $parts[1] -eq 'github.com') { Add-Candidate $parts[0] }
+    }
   }
 }
-if (Test-Path $hostsFile) {
-  Get-Content -Path $hostsFile -ErrorAction SilentlyContinue | ForEach-Object {
-    $parts = $_ -split '\s+'
-    if ($parts.Count -ge 2 -and $parts[1] -eq 'github.com') { Add-Candidate $parts[0] }
-  }
-}
-Remove-Item -Path $work -Recurse -Force -ErrorAction SilentlyContinue
 
 if ($env:EXTRA_CANDIDATES) {
   foreach ($token in ($env:EXTRA_CANDIDATES -split '[,\s;]+')) {
@@ -184,8 +207,7 @@ foreach ($j in $jobs) {
   try { $j.Process.WaitForExit() } catch { }
 }
 
-$bestIp = ''
-$bestTime = [double]::MaxValue
+$responsive = New-Object System.Collections.ArrayList
 foreach ($j in $jobs) {
   $status = ''; $app = ''; $total = ''
   $rc = -1
@@ -203,16 +225,68 @@ foreach ($j in $jobs) {
   Write-Host ("probe {0,-16} rc={1} status={2,-3} tls={3,8}s total={4,8}s" -f $j.Ip, $rc, $status, $app, $total)
   if ($rc -eq 0 -and $status -match '^[23]\d\d$' -and $total) {
     $t = [double]$total
-    if ($t -gt 0 -and $t -lt $bestTime) { $bestTime = $t; $bestIp = $j.Ip }
+    if ($t -gt 0) { [void]$responsive.Add([pscustomobject]@{ Ip = $j.Ip; Time = $t }) }
   }
 }
 
-if ($bestIp) {
-  Set-SelectedIp $bestIp
-  Write-Host "::notice::Selected github.com IP $bestIp (total=${bestTime}s)"
+# Verify candidates with a real git handshake (curl success does not guarantee a usable git path).
+$gitCmd = Get-Command git.exe -ErrorAction SilentlyContinue
+$gitExe = if ($gitCmd) { $gitCmd.Source } else { 'git.exe' }
+function Start-GitCheck([string]$Ip) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $gitExe
+  $psi.Arguments = "-c `"http.curloptResolve=github.com:443:$Ip`" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=6 ls-remote https://github.com/NEVSTOP-LAB/checkout.git HEAD"
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  $psi.EnvironmentVariables['GIT_TERMINAL_PROMPT'] = '0'
+  $proc = New-Object System.Diagnostics.Process
+  $proc.StartInfo = $psi
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  [void]$proc.Start()
+  $outTask = $proc.StandardOutput.ReadToEndAsync()
+  $errTask = $proc.StandardError.ReadToEndAsync()
+  return [pscustomobject]@{ Ip = $Ip; Process = $proc; OutTask = $outTask; ErrTask = $errTask; Watch = $sw }
+}
+
+$gitIp = ''
+$gitMs = 0
+$respSorted = @($responsive | Sort-Object Time)
+for ($s = 0; $s -lt $respSorted.Count; $s += 4) {
+  $checkJobs = New-Object System.Collections.ArrayList
+  $e = [Math]::Min($s + 4, $respSorted.Count)
+  for ($k = $s; $k -lt $e; $k++) {
+    [void]$checkJobs.Add((Start-GitCheck $respSorted[$k].Ip))
+  }
+  foreach ($cj in $checkJobs) {
+    if (-not $cj.Process.WaitForExit(8000)) {
+      try { $cj.Process.Kill() } catch { }
+    }
+    try { $cj.Process.WaitForExit() } catch { }
+  }
+  $batchBest = $null
+  foreach ($cj in $checkJobs) {
+    $cj.Watch.Stop()
+    $ms = [int]$cj.Watch.ElapsedMilliseconds
+    $grc = -1
+    try { $grc = $cj.Process.ExitCode } catch { }
+    Write-Host ("gitcheck ip={0,-16} rc={1} ms={2}" -f $cj.Ip, $grc, $ms)
+    if ($grc -eq 0) {
+      if (-not $batchBest -or $ms -lt $batchBest.Ms) {
+        $batchBest = [pscustomobject]@{ Ip = $cj.Ip; Ms = $ms }
+      }
+    }
+  }
+  if ($batchBest) { $gitIp = $batchBest.Ip; $gitMs = $batchBest.Ms; break }
+}
+
+if ($gitIp) {
+  Set-SelectedIp $gitIp
+  Write-Host "::notice::Selected github.com IP $gitIp (git-verified, ${gitMs}ms)"
 } else {
   Set-SelectedIp ''
-  Write-Host '::warning::No candidate IP passed the HTTPS probe; leaving git DNS resolution unchanged.'
+  Write-Host '::warning::No candidate IP passed the HTTPS probe and git ls-remote check; leaving git DNS resolution unchanged.'
   if ($fallback -eq 'fail') {
     Write-Host '::error::No reachable github.com IP found.'
     exit 1

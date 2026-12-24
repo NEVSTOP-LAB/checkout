@@ -1,5 +1,5 @@
 name: 'Checkout with GitHub IP probe'
-description: 'Discover reachable github.com IPs via DoH/hosts at runtime, pin the fastest one for git, then run actions/checkout with retries. Works on Linux and Windows self-hosted runners.'
+description: 'Discover github.com IPs via multi-region DoH/hosts, verify candidates with curl and git ls-remote, pin the fastest git-verified one, then run actions/checkout with retries.'
 author: 'NEVSTOP-LAB'
 branding:
   icon: 'download'
