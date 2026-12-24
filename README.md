@@ -35,7 +35,7 @@ steps:
 - 固定的 IP 只对本次 job 内 `github.com` 的 HTTPS git 操作生效；`api.github.com`、`codeload.github.com`、LFS、submodule 及其他域名不受益，由 runner 自身网络条件决定。
 - 如果某些时段所有候选 IP 都被阻断（如 SNI 层面的重置），选 IP 无效，应改用稳定的代理或镜像。
 - 自建 runner 建议设置 `ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE`，让 action 归档走本地缓存，减少自身下载失败；否则每个 job 仍要重新下载 action。
-- `candidates.txt` 是候选来源而不是信任来源；IP 失效或新增时更新该文件即可。探测失败时不会自动从 `fail` 降级为 `unpinned`，需要按需传入 `probe-fallback`。
+- `candidates.txt` 是候选来源而不是信任来源；IP 失效或新增时更新该文件即可。
 
 ## 验证
 
