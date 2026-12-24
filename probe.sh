@@ -150,7 +150,9 @@ if [ "${#responsive[@]}" -gt 0 ]; then
       [ -f "$work/git-$k.meta" ] && meta="$(tr -d '\r\n' < "$work/git-$k.meta")"
       grc=1; gms=0
       if [ -n "$meta" ]; then read -r grc gms <<< "$meta" || true; fi
-      echo "gitcheck ip=$ip rc=${grc:-1} ms=${gms:-0}"
+      gerr=""
+      [ -f "$work/git-$k.out" ] && gerr="$(tr '\r\n' '  ' < "$work/git-$k.out" | cut -c 1-160)"
+      echo "gitcheck ip=$ip rc=${grc:-1} ms=${gms:-0} err=${gerr}"
       if [ "${grc:-1}" = "0" ] && [ -n "${gms:-}" ]; then
         if [ -z "$git_verified_ms" ] || [ "$gms" -lt "$git_verified_ms" ]; then
           git_verified_ip="$ip"

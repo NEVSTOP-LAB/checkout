@@ -271,7 +271,10 @@ for ($s = 0; $s -lt $respSorted.Count; $s += 4) {
     $ms = [int]$cj.Watch.ElapsedMilliseconds
     $grc = -1
     try { $grc = $cj.Process.ExitCode } catch { }
-    Write-Host ("gitcheck ip={0,-16} rc={1} ms={2}" -f $cj.Ip, $grc, $ms)
+    $gerr = ''
+    try { $gerr = (($cj.ErrTask.Result + ' ' + $cj.OutTask.Result) -replace '\s+', ' ').Trim() } catch { }
+    if ($gerr.Length -gt 160) { $gerr = $gerr.Substring(0, 160) }
+    Write-Host ("gitcheck ip={0,-16} rc={1} ms={2} err={3}" -f $cj.Ip, $grc, $ms, $gerr)
     if ($grc -eq 0) {
       if (-not $batchBest -or $ms -lt $batchBest.Ms) {
         $batchBest = [pscustomobject]@{ Ip = $cj.Ip; Ms = $ms }
