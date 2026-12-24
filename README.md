@@ -30,7 +30,7 @@ steps:
 
 ## 要求与限制
 
-- 自托管 runner 需要 Git ≥ 2.37（`http.curloptResolve` 的最低支持版本）、curl 与 CA 证书；Windows 需要 `curl.exe`（Windows 10/11 与 Server 2019+ 自带，或 Git for Windows 自带）。
+- 自托管 runner 需要 Git ≥ 2.37（`http.curloptResolve` 的最低支持版本）、curl 与 CA 证书；Windows 需要 `curl.exe`（Windows 10/11 与 Server 2019+ 自带，或 Git for Windows 自带）。低于 2.37 的 Git 会静默忽略该配置，探测仍会输出 `selected-ip`，但 pin 不生效，请先升级 Git。
 - 嵌套的 `actions/checkout` 在 `action.yml` 里按提交 SHA 固定，升级时随 action 一起更新。
 - 固定的 IP 只对本次 job 内 `github.com` 的 HTTPS git 操作生效；`api.github.com`、`codeload.github.com`、LFS、submodule 及其他域名不受益，由 runner 自身网络条件决定。
 - 如果某些时段所有候选 IP 都被阻断（如 SNI 层面的重置），选 IP 无效，应改用稳定的代理或镜像。

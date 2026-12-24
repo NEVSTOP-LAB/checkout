@@ -20,6 +20,20 @@ jobs:
         with:
           path: action-src
 
+      - name: Require Git >= 2.37 for http.curloptResolve
+        shell: bash
+        run: |
+          set -e
+          ver="$(git --version | awk '{print $3}')"
+          echo "git version: $ver"
+          major="${ver%%.*}"
+          rest="${ver#*.}"
+          minor="${rest%%.*}"
+          if [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 37 ]; }; then
+            echo "::error::Git $ver does not support http.curloptResolve; need Git >= 2.37"
+            exit 1
+          fi
+
       - name: Checkout with this action
         id: wrapper
         uses: ./action-src
@@ -52,6 +66,19 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: action-src
+
+      - name: Require Git >= 2.37 for http.curloptResolve
+        shell: powershell
+        run: |
+          $ver = ((& git --version).Trim() -replace '^git version ', '')
+          Write-Host "git version: $ver"
+          $parts = $ver.Split('.')
+          $major = [int]$parts[0]
+          $minor = [int]$parts[1]
+          if ($major -lt 2 -or ($major -eq 2 -and $minor -lt 37)) {
+            Write-Host "::error::Git $ver does not support http.curloptResolve; need Git >= 2.37"
+            exit 1
+          }
 
       - name: Checkout with this action
         id: wrapper
