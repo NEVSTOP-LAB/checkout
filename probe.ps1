@@ -235,7 +235,7 @@ $gitExe = if ($gitCmd) { $gitCmd.Source } else { 'git.exe' }
 function Start-GitCheck([string]$Ip) {
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $gitExe
-  $psi.Arguments = "-c `"http.curloptResolve=github.com:443:$Ip`" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=6 ls-remote https://github.com/NEVSTOP-LAB/checkout.git HEAD"
+  $psi.Arguments = "-c `"http.curloptResolve=github.com:443:$Ip`" -c http.sslBackend=schannel -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=6 ls-remote https://github.com/NEVSTOP-LAB/checkout.git HEAD"
   $psi.UseShellExecute = $false
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true

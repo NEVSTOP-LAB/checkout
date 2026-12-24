@@ -67,17 +67,6 @@ jobs:
         with:
           path: action-src
 
-      - name: Debug Git SSL backend on Windows
-        shell: powershell
-        run: |
-          Write-Host "git path: $((Get-Command git.exe).Source)"
-          & git --version
-          Write-Host "cwd: $(Get-Location)"
-          Write-Host "root .git exists: $(Test-Path '.git')"
-          try { Write-Host "toplevel: $(& git rev-parse --show-toplevel 2>&1)" } catch { }
-          Write-Host "GIT_SSL_BACKEND=[$env:GIT_SSL_BACKEND]"
-          & git config --list --show-origin | Select-String -Pattern 'sslbackend|sslBackend' | ForEach-Object { Write-Host "CFG: $($_.Line)" }
-
       - name: Checkout with this action
         id: wrapper
         uses: ./action-src
