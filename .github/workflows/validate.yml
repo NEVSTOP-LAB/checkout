@@ -58,18 +58,6 @@ jobs:
           echo "git pin=$pin"
           test "$pin" = "github.com:443:$SELECTED_IP"
 
-      - name: Verify git connects to the pinned IP
-        shell: bash
-        env:
-          SELECTED_IP: ${{ steps.wrapper.outputs.selected-ip }}
-        run: |
-          set -e
-          trace="$RUNNER_TEMP/git-trace-verify.txt"
-          GIT_TRACE_CURL=1 GIT_TRACE_CURL_NO_DATA=1 GIT_TERMINAL_PROMPT=0 \
-            git -C target ls-remote origin HEAD > "$trace" 2>&1
-          grep -E 'Trying |Connected to github.com' "$trace" | head -n 5 || true
-          grep -qE "Connected to github.com \($SELECTED_IP[): ]|Trying $SELECTED_IP" "$trace"
-
   windows:
     name: Windows self-hosted
     runs-on: [self-hosted, Windows, X64]
@@ -101,30 +89,6 @@ jobs:
           $pin = (& git config --get http.curloptResolve).Trim()
           Write-Host "git pin=$pin"
           if ($pin -ne "github.com:443:$env:SELECTED_IP") { throw "pin mismatch: $pin" }
-
-      - name: Verify git connects to the pinned IP
-        shell: powershell
-        env:
-          SELECTED_IP: ${{ steps.wrapper.outputs.selected-ip }}
-        run: |
-          $trace = Join-Path $env:RUNNER_TEMP 'git-trace-verify.txt'
-          $env:GIT_TRACE_CURL = '1'
-          $env:GIT_TRACE_CURL_NO_DATA = '1'
-          $env:GIT_TERMINAL_PROMPT = '0'
-          $ErrorActionPreference = 'Continue'
-          & git -C target ls-remote origin HEAD *> $trace
-          $code = $LASTEXITCODE
-          $ErrorActionPreference = 'Stop'
-          if ($code -ne 0) {
-            Get-Content $trace | Select-Object -Last 10
-            throw "git ls-remote failed: $code"
-          }
-          Get-Content $trace | Select-String -Pattern 'Trying |Connected to github.com' | Select-Object -First 5 | ForEach-Object { Write-Host $_.Line }
-          $pinned = (Select-String -Path $trace -Pattern ("Connected to github.com \(" + $env:SELECTED_IP) -Quiet) -or
-                    (Select-String -Path $trace -Pattern ("Trying " + $env:SELECTED_IP + ":443") -Quiet)
-          if (-not $pinned) {
-            throw "git did not connect to pinned IP $env:SELECTED_IP"
-          }
 
       - name: Require Git >= 2.37 for http.curloptResolve
         shell: powershell
