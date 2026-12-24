@@ -47,10 +47,14 @@ while IFS= read -r ip; do
   [ -n "$ip" ] || continue
   n=$((n + 1))
   printf '%s\n' "$ip" > "$work/$n.ip"
-  curl -sS -o /dev/null -m "$timeout" --connect-timeout "$timeout" \
-    --resolve "github.com:443:$ip" \
-    -w '%{http_code} %{time_appconnect} %{time_total}' \
-    'https://github.com/' > "$work/$n.out" 2> "$work/$n.err" &
+  (
+    set +e
+    curl -sS -I -o /dev/null -m "$timeout" --connect-timeout "$timeout" \
+      --resolve "github.com:443:$ip" \
+      -w '%{http_code} %{time_appconnect} %{time_total}' \
+      'https://github.com/' > "$work/$n.out" 2> "$work/$n.err"
+    echo $? > "$work/$n.rc"
+  ) &
   pids="$pids $!"
 done < "$work/candidates.txt"
 
@@ -63,11 +67,14 @@ while [ "$i" -le "$n" ]; do
   out=""
   [ -f "$work/$i.out" ] && out="$(tr -d '\r\n' < "$work/$i.out")"
   ip="$(tr -d '\r\n' < "$work/$i.ip")"
+  rc="$(tr -d '\r\n' < "$work/$i.rc" 2>/dev/null || echo 1)"
   status=""; app=""; total=""
   if [ -n "$out" ]; then read -r status app total <<< "$out" || true; fi
   ok=0
-  case "$status" in 2??|3??) ok=1 ;; esac
-  echo "probe $ip status=${status:-n/a} tls=${app:-n/a}s total=${total:-n/a}s"
+  if [ "$rc" = "0" ]; then
+    case "$status" in 2??|3??) ok=1 ;; esac
+  fi
+  echo "probe $ip rc=$rc status=${status:-n/a} tls=${app:-n/a}s total=${total:-n/a}s"
   if [ "$ok" -eq 1 ] && [ -n "$total" ]; then
     if [ -z "$best_time" ] || awk -v a="$total" -v b="$best_time" 'BEGIN { exit !(a < b) }'; then
       best_ip="$ip"

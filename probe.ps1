@@ -108,46 +108,54 @@ if ($list.Count -eq 0) {
   exit 0
 }
 
-$baseTemp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
-$work = Join-Path $baseTemp ('checkout-ip-' + [Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $work | Out-Null
-
 $jobs = New-Object System.Collections.ArrayList
 $i = 0
 foreach ($ip in $list) {
   $i++
-  $out = Join-Path $work "$i.out"
-  $err = Join-Path $work "$i.err"
-  $curlArgs = "-sS -o NUL -m $timeout --connect-timeout $timeout --resolve github.com:443:$ip --ssl-no-revoke -w `"%{http_code} %{time_appconnect} %{time_total}`" `"https://github.com/`""
-  $proc = Start-Process -FilePath $curl -ArgumentList $curlArgs -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err
-  [void]$jobs.Add([pscustomobject]@{ Ip = $ip; Process = $proc; Out = $out })
+  $curlArgs = "-sS -I -o NUL -m $timeout --connect-timeout $timeout --resolve github.com:443:$ip --ssl-no-revoke -w `"%{http_code} %{time_appconnect} %{time_total}`" `"https://github.com/`""
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $curl
+  $psi.Arguments = $curlArgs
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  $proc = New-Object System.Diagnostics.Process
+  $proc.StartInfo = $psi
+  [void]$proc.Start()
+  $outTask = $proc.StandardOutput.ReadToEndAsync()
+  $errTask = $proc.StandardError.ReadToEndAsync()
+  [void]$jobs.Add([pscustomobject]@{ Ip = $ip; Process = $proc; OutTask = $outTask; ErrTask = $errTask })
 }
 foreach ($j in $jobs) {
   if (-not $j.Process.WaitForExit(($timeout + 5) * 1000)) {
     try { $j.Process.Kill() } catch { }
   }
+  try { $j.Process.WaitForExit() } catch { }
 }
 
 $bestIp = ''
 $bestTime = [double]::MaxValue
 foreach ($j in $jobs) {
   $status = ''; $app = ''; $total = ''
-  if (Test-Path $j.Out) {
-    $text = Get-Content -Path $j.Out -Raw -ErrorAction SilentlyContinue
-    if ($text) {
-      $line = $text.Trim()
-      if ($line -match '^(\d{3})\s+([0-9.]+)\s+([0-9.]+)$') {
-        $status = $Matches[1]; $app = $Matches[2]; $total = $Matches[3]
-      }
+  $rc = -1
+  $text = ''
+  try {
+    $rc = $j.Process.ExitCode
+    $text = $j.OutTask.Result
+  } catch { }
+  if ($text) {
+    $line = $text.Trim()
+    if ($line -match '^(\d{3})\s+([0-9.]+)\s+([0-9.]+)$') {
+      $status = $Matches[1]; $app = $Matches[2]; $total = $Matches[3]
     }
   }
-  Write-Host ("probe {0,-16} status={1,-3} tls={2,8}s total={3,8}s" -f $j.Ip, $status, $app, $total)
-  if ($status -match '^[23]\d\d$' -and $total) {
+  Write-Host ("probe {0,-16} rc={1} status={2,-3} tls={3,8}s total={4,8}s" -f $j.Ip, $rc, $status, $app, $total)
+  if ($rc -eq 0 -and $status -match '^[23]\d\d$' -and $total) {
     $t = [double]$total
     if ($t -gt 0 -and $t -lt $bestTime) { $bestTime = $t; $bestIp = $j.Ip }
   }
 }
-Remove-Item -Path $work -Recurse -Force -ErrorAction SilentlyContinue
 
 if ($bestIp) {
   Set-SelectedIp $bestIp

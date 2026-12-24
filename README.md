@@ -24,7 +24,7 @@ steps:
 ## 原理
 
 1. 收集候选 IP：`candidates.txt` 种子列表 + `probe-extra-candidates` + 系统对 `github.com` 的解析结果。
-2. 用 `curl --resolve github.com:443:<IP> https://github.com/` 并发探测；保留默认证书校验，要求 HTTP 状态码为 2xx/3xx，再按 `time_total` 选最快的一个。只测 TCP/TLS 握手不够，坏 IP 也可能完成握手。
+2. 用 `curl -I --resolve github.com:443:<IP> https://github.com/` 并发探测；保留默认证书校验，要求 curl 退出码为 0 且 HTTP 状态码为 2xx/3xx，再按 `time_total` 选最快的一个。只测 TCP/TLS 握手不够，坏 IP 也可能完成握手。
 3. 通过 `GITHUB_ENV` 注入 `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n=http.curloptResolve` / `GIT_CONFIG_VALUE_n=github.com:443:<IP>`；嵌套调用的 `actions/checkout` 的 `git fetch` 会继承该配置。URL、Host、SNI 仍是 `github.com`，TLS 校验不降级，token 不暴露。
 4. Linux 探测脚本为 `probe.sh`（bash + curl）；Windows 为 `probe.ps1`（Windows PowerShell 5.1 + curl.exe，找不到 `curl.exe` 时尝试 Git 自带的 curl）。全部候选失败时默认不写 pin，行为退回原版。
 
